@@ -134,9 +134,9 @@ void delay(int ms)
 	msleep(ms);
 }
 
-bool pat9126_sensor_init(struct i2c_client *client)
+int pat9126_sensor_init(struct i2c_client *client)
 {
-	u8 id;
+	u8 id = 0;
 	int ret = 0;
 
 	/*
@@ -145,7 +145,8 @@ bool pat9126_sensor_init(struct i2c_client *client)
 	 */
 	pat9126_read(client, PIXART_PAT9126_PRODUCT_ID1_REG, &id);
 	if (id != PIXART_PAT9126_SENSOR_ID) {
-		return false;
+		pr_err("[PAT9126]: PID mismatch (id = 0x%x)", id);
+		return (-1);
 	}
 
 	/*
@@ -168,23 +169,23 @@ bool pat9126_sensor_init(struct i2c_client *client)
 	/* disable write protect */
 	if (pat9126_write_verified(client, PIXART_PAT9126_WRITE_PROTECT_REG,
 				PIXART_PAT9126_DISABLE_WRITE_PROTECT) < 0)
-		return false;
+		return (-1);
 	/* set X-axis resolution (depends on application) */
 	if (pat9126_write_verified(client, PIXART_PAT9126_SET_CPI_RES_X_REG,
 		PIXART_PAT9126_CPI_RESOLUTION_X) < 0)
-		return false;
+		return (-1);
 	/* set Y-axis resolution (depends on application) */
 	if (pat9126_write_verified(client, PIXART_PAT9126_SET_CPI_RES_Y_REG,
 				PIXART_PAT9126_CPI_RESOLUTION_Y) < 0)
-		return false;
+		return (-1);
 	/* set 12-bit X/Y data format (depends on application) */
 	if (pat9126_write_verified(client, PIXART_PAT9126_ORIENTATION_REG,
 				PIXART_PAT9126_MOTION_DATA_LENGTH) < 0)
-		return false;
+		return (-1);
 	/* ONLY for VDD=VDDA=1.7~1.9V: for power saving */
 	if (pat9126_write_verified(client, PIXART_PAT9126_VOLTAGE_SEGMENT_SEL_REG,
 				PIXART_PAT9126_LOW_VOLTAGE_SEGMENT) < 0)
-		return false;
+		return (-1);
 
 	pat9126_write_verified(client, PIXART_PAT9126_SENSOR_MODE_SELECT_REG,
 			PIXART_PAT9126_SENSOR_SET_MODE2);
