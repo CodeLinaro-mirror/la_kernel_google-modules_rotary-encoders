@@ -36,6 +36,10 @@ struct pixart_pat9126_data {
 	bool press_en;
 	bool inverse_x;
 	bool inverse_y;
+	u32 vdd_active_load;
+	u32 vld_active_load;
+	u32 vdd_sleep_load;
+	u32 vld_sleep_load;
 	int state;
 	int display_mode;
 	struct work_struct work;
@@ -44,6 +48,8 @@ struct pixart_pat9126_data {
 	struct delayed_work resume_work;
 	struct notifier_block fb_notif;
 	struct mutex mtx;
+	struct regulator *vdd_supply;
+	struct regulator *vld_supply;
 };
 
 #define PAT9126_STATE_OFF 0
@@ -63,6 +69,78 @@ struct rw_reg_info pat9126_reg_info;
 static int pat9126_fb_callback(struct notifier_block *nb, unsigned long type, void *arg);
 static int pat9126_display_suspend(struct device *dev);
 static int pat9126_display_resume(struct device *dev);
+
+static int pat9126_set_loads_active(struct pixart_pat9126_data *data)
+{
+	int ret;
+
+	ret = regulator_set_load(data->vdd_supply, data->vdd_active_load);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to set vdd regulator load\n");
+		return ret;
+	}
+
+	ret = regulator_set_load(data->vld_supply, data->vld_active_load);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to set vld regulator load\n");
+		return ret;
+	}
+
+	return 0;
+}
+
+static int pat9126_set_loads_sleep(struct pixart_pat9126_data *data)
+{
+	int ret;
+
+	ret = regulator_set_load(data->vdd_supply, data->vdd_sleep_load);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to set vdd regulator load\n");
+		return ret;
+	}
+
+	ret = regulator_set_load(data->vld_supply, data->vld_sleep_load);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to set vld regulator load\n");
+		return ret;
+	}
+
+	return 0;
+}
+
+static int pat9126_enable_regulators(struct pixart_pat9126_data *data)
+{
+	int ret;
+
+	ret = regulator_enable(data->vdd_supply);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to enable vdd regulator\n");
+		return ret;
+	}
+
+	ret = regulator_enable(data->vld_supply);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to enable vld regulator\n");
+		return ret;
+	}
+
+	return 0;
+}
+
+static void pat9126_disable_regulators(struct pixart_pat9126_data *data)
+{
+	int ret;
+
+	ret = regulator_disable(data->vld_supply);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to disable vld regulator\n");
+	}
+
+	ret = regulator_disable(data->vdd_supply);
+	if (ret) {
+		pr_err("[PAT9126]: Failed to disable vdd regulator\n");
+	}
+}
 
 static int pat9126_write(struct i2c_client *client, u8 addr, u8 data)
 {
@@ -568,11 +646,22 @@ static ssize_t pat9126_pd_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf,
 				    size_t count) {
+	struct pixart_pat9126_data *data =
+		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
 	u8 tmp;
 
 	if (!kstrtou8(buf, 0, &tmp)) {
 		dev_dbg(dev, "power down: %d\n", (tmp ? 1 : 0));
+
+		if (!tmp) {
+			pat9126_set_loads_active(data);
+		}
+
 		pat9126_pd_write(dev, tmp);
+
+		if (tmp) {
+			pat9126_set_loads_sleep(data);
+		}
 	} else {
 		dev_warn(dev, "failed to parse sysfs arg: '%s'\n", buf);
 	}
@@ -601,6 +690,7 @@ static void pat9126_complete_resume(struct work_struct *work) {
     struct delayed_work *dw = to_delayed_work(work);
 	struct pixart_pat9126_data *data =
 			container_of(dw, struct pixart_pat9126_data, resume_work);
+	int ret = 0;
 
 	mutex_lock(&data->mtx);
 
@@ -613,6 +703,11 @@ static void pat9126_complete_resume(struct work_struct *work) {
 			pr_info("[PAT9126] %s: Resume aborted\n", __func__);
 		}
 
+		goto end_complete_resume;
+	}
+
+	ret = pat9126_set_loads_active(data);
+	if (ret) {
 		goto end_complete_resume;
 	}
 
@@ -674,6 +769,56 @@ static int pat9126_parse_dt(struct device *dev,
 		}
 	}
 
+	ret = of_property_read_u32(np, "pixart,vdd-active-load",
+					&temp_val);
+	if (!ret) {
+		data->vdd_active_load = temp_val;
+	} else {
+		dev_err(dev, "Unable to parse vdd-active-load\n");
+		return ret;
+	}
+
+	ret = of_property_read_u32(np, "pixart,vld-active-load",
+					&temp_val);
+	if (!ret) {
+		data->vld_active_load = temp_val;
+	} else {
+		dev_err(dev, "Unable to parse vld-active-load\n");
+		return ret;
+	}
+
+	ret = of_property_read_u32(np, "pixart,vdd-sleep-load",
+					&temp_val);
+	if (!ret) {
+		data->vdd_sleep_load = temp_val;
+	} else {
+		dev_err(dev, "Unable to parse vdd-sleep-load\n");
+		return ret;
+	}
+
+	ret = of_property_read_u32(np, "pixart,vld-sleep-load",
+					&temp_val);
+	if (!ret) {
+		data->vld_sleep_load = temp_val;
+	} else {
+		dev_err(dev, "Unable to parse vld-sleep-load\n");
+		return ret;
+	}
+
+	data->vld_supply = devm_regulator_get(dev, "pixart,vld");
+	if (IS_ERR(data->vld_supply)) {
+		ret = PTR_ERR(data->vld_supply);
+		dev_err(dev, "get vld regulator failed, ret=%d\n", ret);
+		return ret;
+	}
+
+	data->vdd_supply = devm_regulator_get(dev, "pixart,vdd");
+	if (IS_ERR(data->vdd_supply)) {
+		ret = PTR_ERR(data->vdd_supply);
+		dev_err(dev, "get vdd regulator failed, ret=%d\n", ret);
+		return ret;
+	}
+
 	return 0;
 }
 
@@ -727,6 +872,16 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 	if (ret < 0)
 		dev_err(dev, "Could not set pin to active state %d\n", ret);
 
+	ret = pat9126_set_loads_active(data);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = pat9126_enable_regulators(data);
+	if (ret < 0) {
+		goto err_regulators;
+	}
+
 	usleep_range(DELAY_BETWEEN_REG_US, DELAY_BETWEEN_REG_US + 1);
 
 	/*
@@ -736,7 +891,7 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 	if (pat9126_sensor_init(data->client) < 0) {
 		ret = -ENODEV;
 		dev_err(dev, "Failed to initialize sensor %d\n", ret);
-		return ret;
+		goto err_regulators;
 	}
 
 	mutex_init(&data->mtx);
@@ -775,12 +930,18 @@ err_sysfs_create:
 err_request_threaded_irq:
 	cancel_work_sync(&data->work);
 	destroy_workqueue(data->workqueue);
+err_regulators:
+	pat9126_disable_regulators(data);
 
 	return ret;
 }
 
 static int pat9126_i2c_remove(struct i2c_client *client)
 {
+	struct pixart_pat9126_data *data = i2c_get_clientdata(client);
+
+	pat9126_disable_regulators(data);
+
 	return 0;
 }
 
@@ -836,6 +997,7 @@ static int pat9126_display_suspend(struct device *dev)
 
 	disable_irq(data->client->irq);
 	pat9126_disable_mot_write_protected(data->client);
+	pat9126_set_loads_sleep(data);
 
 end_suspend:
 	data->state = PAT9126_STATE_OFF;
