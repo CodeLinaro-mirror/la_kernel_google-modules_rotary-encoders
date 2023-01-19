@@ -55,7 +55,6 @@ struct pixart_pat9126_data {
 	struct regulator *vld_supply;
 };
 
-//#define PAT9126_WAKE_IRQ
 #define PAT9126_STATE_SUSPEND 0
 #define PAT9126_STATE_ON 1
 #define PAT9126_STATE_RESUMING 2
@@ -185,7 +184,7 @@ static int pat9126_read(struct i2c_client *client, u8 addr, u8 *data)
 	};
 
 	if (i2c_transfer(client->adapter, msg, 2) != 2) {
-		dev_err(dev, "%s Failed: writing to reg 0x%x\n", __func__,
+		dev_err(dev, "%s Failed: reading reg 0x%x\n", __func__,
 			addr);
 		return -EIO;
 	}
@@ -490,7 +489,6 @@ static ssize_t pat9126_sensitivity_store(struct device *dev,
 				    size_t count) {
 	struct pixart_pat9126_data *data =
 		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
-	struct i2c_client *client = data->client;
 
 	if (!kstrtou8(buf, 0, &data->crown_sensitivity)) {
 		pat9126_sensitivity_write(dev, data->crown_sensitivity);
@@ -1105,11 +1103,36 @@ static int pat9126_display_resume(struct device *dev)
 	return 0;
 }
 
+static int pat9126_pm_suspend(struct device *dev)
+{
+	struct pixart_pat9126_data *data =
+		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
+
+	mutex_lock(&data->mtx);
+
+	return 0;
+}
+
+static int pat9126_pm_resume(struct device *dev)
+{
+	struct pixart_pat9126_data *data =
+		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
+
+	mutex_unlock(&data->mtx);
+
+	return 0;
+}
+
 static const struct i2c_device_id pat9126_device_id[] = {
 	{PAT9126_DEV_NAME, 0},
 	{}
 };
 MODULE_DEVICE_TABLE(i2c, pat9126_device_id);
+
+static const struct dev_pm_ops pat9126_pm_ops = {
+	.suspend = pat9126_pm_suspend,
+	.resume  = pat9126_pm_resume
+};
 
 static const struct of_device_id pixart_pat9126_match_table[] = {
 	{ .compatible = "pixart,pat9126",},
@@ -1120,6 +1143,7 @@ static struct i2c_driver pat9126_i2c_driver = {
 	.driver = {
 		   .name = PAT9126_DEV_NAME,
 		   .owner = THIS_MODULE,
+		   .pm = &pat9126_pm_ops,
 		   .of_match_table = pixart_pat9126_match_table,
 		   },
 	.probe = pat9126_i2c_probe,
