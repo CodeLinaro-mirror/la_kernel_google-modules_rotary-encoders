@@ -420,6 +420,7 @@ static void pat9126_work_handler(struct work_struct *work)
 			container_of(dw, struct pixart_pat9126_data, polling_work);
 	struct input_dev *ipdev = data->input;
 	struct device *dev = &data->client->dev;
+	ktime_t timestamp = ktime_set(0, 0);
 
 	mutex_lock(&data->mtx);
 
@@ -430,6 +431,7 @@ static void pat9126_work_handler(struct work_struct *work)
 
 	/* check if MOTION bit is set or not */
 	pat9126_read_motion(data->client, &delta_x, &delta_y);
+	timestamp = ktime_get();
 	dev_dbg(dev, "delta_x: %d, delta_y: %d\n", delta_x, delta_y);
 
 	/* Inverse x depending upon the device orientation */
@@ -442,6 +444,7 @@ static void pat9126_work_handler(struct work_struct *work)
 
 	if (delta_x != 0) {
 		/* Send delta_x as REL_WHEEL for rotation */
+		input_set_timestamp(ipdev, timestamp);
 		input_report_rel(ipdev, REL_WHEEL, delta_x);
 		input_sync(ipdev);
 	}
