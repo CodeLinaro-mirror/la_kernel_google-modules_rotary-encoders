@@ -363,13 +363,12 @@ int pat9126_disable_mot_write_protected(struct i2c_client *client) {
 	int result;
 
 	pat9126_write_verified(client, PIXART_PAT9126_WRITE_PROTECT_REG,
-	                       PIXART_PAT9126_DISABLE_WRITE_PROTECT);
+			PIXART_PAT9126_DISABLE_WRITE_PROTECT);
 
-	result = pat9126_disable_mot(client,
-	    PIXART_PAT9126_SLEEP_MODE_DETECT_FREQ_DEFAULT);
+	result = pat9126_disable_mot(client, PIXART_PAT9126_SLEEP_MODE_FREQ_1024MS);
 
 	pat9126_write_verified(client, PIXART_PAT9126_WRITE_PROTECT_REG,
-	                       PIXART_PAT9126_ENABLE_WRITE_PROTECT);
+			PIXART_PAT9126_ENABLE_WRITE_PROTECT);
 
 	if (result) {
 		pr_err("[PAT9126] %s: failed to disable sensor\n", __func__);
