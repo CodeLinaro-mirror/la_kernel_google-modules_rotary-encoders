@@ -1169,7 +1169,7 @@ static int pat9126_display_resume(struct device *dev)
 	return 0;
 }
 
-static int pat9126_pm_suspend(struct device *dev)
+static int pat9126_pm_suspend_late(struct device *dev)
 {
 	struct pixart_pat9126_data *data =
 		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
@@ -1179,7 +1179,7 @@ static int pat9126_pm_suspend(struct device *dev)
 	return 0;
 }
 
-static int pat9126_pm_resume(struct device *dev)
+static int pat9126_pm_resume_early(struct device *dev)
 {
 	struct pixart_pat9126_data *data =
 		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
@@ -1196,8 +1196,8 @@ static const struct i2c_device_id pat9126_device_id[] = {
 MODULE_DEVICE_TABLE(i2c, pat9126_device_id);
 
 static const struct dev_pm_ops pat9126_pm_ops = {
-	.suspend = pat9126_pm_suspend,
-	.resume  = pat9126_pm_resume
+	.suspend_late = pat9126_pm_suspend_late,
+	.resume_early  = pat9126_pm_resume_early
 };
 
 static const struct of_device_id pixart_pat9126_match_table[] = {
