@@ -34,6 +34,7 @@
 
 struct petc_input_event {
 	struct list_head node;
+	ktime_t timestamp;
 	unsigned int type;
 	unsigned int code;
 	int value;
@@ -81,6 +82,19 @@ static bool petc_if_is_false_interactive(struct petc_if_dev_data *dev_data)
 	       petc_if_is_mcu_screen_on();
 }
 
+static void petc_if_send_key(ktime_t timestamp,
+			     struct petc_if_dev_data *dev_data,
+			     uint32_t keycode)
+{
+	input_set_timestamp(dev_data->clone_dev, timestamp);
+	input_report_key(dev_data->clone_dev, keycode, 1);
+	input_sync(dev_data->clone_dev);
+
+	input_set_timestamp(dev_data->clone_dev, timestamp);
+	input_report_key(dev_data->clone_dev, keycode, 0);
+	input_sync(dev_data->clone_dev);
+}
+
 static void petc_if_add_device(struct petc_if_drv_data *drv_data,
 			       struct petc_if_dev_data *dev_data)
 {
@@ -92,7 +106,8 @@ static void petc_if_add_device(struct petc_if_drv_data *drv_data,
 }
 
 static void petc_if_queue_event(struct petc_if_dev_data *dev_data,
-				unsigned int type, unsigned int code, int value)
+				ktime_t timestamp, unsigned int type,
+				unsigned int code, int value)
 {
 	struct petc_input_event *event;
 	unsigned long flags;
@@ -103,6 +118,7 @@ static void petc_if_queue_event(struct petc_if_dev_data *dev_data,
 		return;
 	}
 
+	event->timestamp = timestamp;
 	event->type = type;
 	event->code = code;
 	event->value = value;
@@ -129,6 +145,22 @@ petc_if_get_queued_event(struct petc_if_dev_data *dev_data)
 	return event;
 }
 
+struct petc_input_event *
+petc_if_peek_first_queued_event(struct petc_if_dev_data *dev_data)
+{
+	struct petc_input_event *event = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev_data->event_list_slock, flags);
+	if (!list_empty(&dev_data->event_list)) {
+		event = list_first_entry(&dev_data->event_list,
+					 struct petc_input_event, node);
+	}
+	spin_unlock_irqrestore(&dev_data->event_list_slock, flags);
+
+	return event;
+}
+
 static void petc_if_process_queued_events(struct petc_if_dev_data *dev_data)
 {
 	struct petc_input_event *event;
@@ -137,6 +169,7 @@ static void petc_if_process_queued_events(struct petc_if_dev_data *dev_data)
 		pr_debug(
 			"[PETC_IF] dispatched queued input event: type=%d code=%d value=%d\n",
 			event->type, event->code, event->value);
+		input_set_timestamp(dev_data->clone_dev, event->timestamp);
 		input_event(dev_data->clone_dev, event->type, event->code,
 			    event->value);
 		kfree(event);
@@ -170,16 +203,9 @@ static void petc_if_delayed_work_func(struct work_struct *work)
 	petc_if_process_queued_events(dev_data);
 }
 
-static void petc_if_send_wakeup_key(struct petc_if_dev_data *dev_data)
-{
-	input_report_key(dev_data->clone_dev, KEY_WAKEUP, 1);
-	input_sync(dev_data->clone_dev);
-	input_report_key(dev_data->clone_dev, KEY_WAKEUP, 0);
-	input_sync(dev_data->clone_dev);
-}
-
 static void petc_if_immediate_work_func(struct work_struct *work)
 {
+	struct petc_input_event *event;
 	struct petc_if_dev_data *dev_data =
 		container_of(work, struct petc_if_dev_data, immediate_work);
 
@@ -192,7 +218,26 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 
 	if (petc_if_is_false_interactive(dev_data)) {
 		pr_debug("[PETC_IF] injecting wakekey\n");
-		petc_if_send_wakeup_key(dev_data);
+
+		event = petc_if_peek_first_queued_event(dev_data);
+		if (event == NULL) {
+			pr_warn("[PETC_IF] event queue unexpectedly empty\n");
+			return;
+		}
+
+		if (event->type == EV_REL && event->code == REL_WHEEL) {
+			if (event->value > 0) {
+				petc_if_send_key(event->timestamp, dev_data,
+						 KEY_DOWN);
+			} else if (event->value < 0) {
+				petc_if_send_key(event->timestamp, dev_data,
+						 KEY_UP);
+			}
+			petc_if_get_queued_event(dev_data);
+		} else {
+			petc_if_send_key(event->timestamp, dev_data,
+					 KEY_WAKEUP);
+		}
 
 		pr_debug("[PETC_IF] delayed work scheduled\n");
 		schedule_delayed_work(&dev_data->delayed_work, WAKEUP_WAIT_MAX);
@@ -202,8 +247,8 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 }
 
 static bool petc_if_handle_input(struct petc_if_dev_data *dev_data,
-				 unsigned int type, unsigned int code,
-				 int value)
+				 ktime_t timestamp, unsigned int type,
+				 unsigned int code, int value)
 {
 	if (!work_pending(&dev_data->immediate_work) &&
 	    !delayed_work_pending(&dev_data->delayed_work)) {
@@ -211,12 +256,15 @@ static bool petc_if_handle_input(struct petc_if_dev_data *dev_data,
 			pr_debug(
 				"[PETC_IF] forwarding event (AP screen on): type=%d code=%d value=%d\n",
 				type, code, value);
+
+			input_set_timestamp(dev_data->clone_dev, timestamp);
 			input_event(dev_data->clone_dev, type, code, value);
 		} else {
 			pr_debug(
 				"[PETC_IF] queued event (AP screen off): type=%d code=%d value=%d\n",
 				type, code, value);
-			petc_if_queue_event(dev_data, type, code, value);
+			petc_if_queue_event(dev_data, timestamp, type, code,
+					    value);
 			schedule_work(&dev_data->immediate_work);
 			pr_debug("[PETC_IF] immediate work scheduled\n");
 		}
@@ -224,7 +272,7 @@ static bool petc_if_handle_input(struct petc_if_dev_data *dev_data,
 		pr_debug(
 			"[PETC_IF] queued event (pending work): type=%d code=%d value=%d\n",
 			type, code, value);
-		petc_if_queue_event(dev_data, type, code, value);
+		petc_if_queue_event(dev_data, timestamp, type, code, value);
 		if (!delayed_work_pending(&dev_data->delayed_work)) {
 			pr_debug("[PETC_IF] immediate work scheduled\n");
 			schedule_work(&dev_data->immediate_work);
@@ -279,7 +327,7 @@ petc_if_get_next_removed_device(struct petc_if_drv_data *drv_data)
 	spin_lock_irqsave(&drv_data->device_list_slock, flags);
 	if (!list_empty(&drv_data->removed_device_list)) {
 		dev_data = list_first_entry(&drv_data->removed_device_list,
-					 struct petc_if_dev_data, node);
+					    struct petc_if_dev_data, node);
 		list_del(&dev_data->node);
 	}
 	spin_unlock_irqrestore(&drv_data->device_list_slock, flags);
@@ -290,13 +338,14 @@ petc_if_get_next_removed_device(struct petc_if_drv_data *drv_data)
 static void petc_if_remove_devices_work_func(struct work_struct *work)
 {
 	struct petc_if_dev_data *dev_data;
-	struct petc_if_drv_data *drv_data =
-		container_of(work, struct petc_if_drv_data, remove_devices_work);
+	struct petc_if_drv_data *drv_data = container_of(
+		work, struct petc_if_drv_data, remove_devices_work);
 
 	pr_debug("[PETC_IF] handling remove devices work\n");
 
 	while ((dev_data = petc_if_get_next_removed_device(drv_data))) {
-		pr_debug("[PETC_IF] removing device %s\n", dev_data->clone_dev->name);
+		pr_debug("[PETC_IF] removing device %s\n",
+			 dev_data->clone_dev->name);
 		petc_if_remove_device(dev_data);
 	}
 }
@@ -312,14 +361,14 @@ static bool petc_if_filter(struct input_handle *handle, unsigned int type,
 		return false;
 	}
 
-	input_set_timestamp(dev_data->clone_dev,
-			    handle->dev->timestamp[INPUT_CLK_MONO]);
-	return petc_if_handle_input(dev_data, type, code, value);
+	return petc_if_handle_input(dev_data,
+				    handle->dev->timestamp[INPUT_CLK_MONO],
+				    type, code, value);
 }
 
 static bool petc_if_match(struct input_handler *handler, struct input_dev *dev)
 {
-	if (!strcmp(dev->name, PETC_DEV_NAME)) {
+	if (dev->id.bustype == BUS_VIRTUAL) {
 		/* Don't match on the clone */
 		return false;
 	}
@@ -353,7 +402,8 @@ static int petc_if_dev_connect(struct input_handler *handler,
 		goto err_free;
 	}
 
-	clone_dev->name = PETC_DEV_NAME;
+	clone_dev->name = dev->name;
+	clone_dev->id.bustype = BUS_VIRTUAL;
 
 	memcpy(clone_dev->evbit, dev->evbit, sizeof(dev->evbit));
 	memcpy(clone_dev->keybit, dev->keybit, sizeof(dev->keybit));
@@ -367,6 +417,11 @@ static int petc_if_dev_connect(struct input_handler *handler,
 	memcpy(clone_dev->propbit, dev->propbit, sizeof(dev->propbit));
 
 	input_set_capability(clone_dev, EV_KEY, KEY_WAKEUP);
+
+	if (test_bit(EV_REL, dev->evbit)) {
+		input_set_capability(clone_dev, EV_KEY, KEY_UP);
+		input_set_capability(clone_dev, EV_KEY, KEY_DOWN);
+	}
 
 	dev_data->handle.dev = dev;
 	dev_data->handle.handler = handler;
@@ -443,6 +498,12 @@ static const struct input_device_id petc_if_device_ids[] = {
 		.evbit = { [BIT_WORD(EV_KEY)] = BIT_MASK(EV_KEY) },
 		.keybit = { [BIT_WORD(KEY_POWER)] = BIT_MASK(KEY_POWER) },
 	}, /* match on devices with a power key */
+	{
+		.flags = INPUT_DEVICE_ID_MATCH_EVBIT |
+			 INPUT_DEVICE_ID_MATCH_RELBIT,
+		.evbit = { [BIT_WORD(EV_REL)] = BIT_MASK(EV_REL) },
+		.relbit = { [BIT_WORD(REL_WHEEL)] = BIT_MASK(REL_WHEEL) },
+	}, /* match on scroll wheels */
 	{}, /* Terminating entry */
 };
 
@@ -559,8 +620,9 @@ static int petc_if_register_panel_notifier(struct petc_if_drv_data *drv_data)
 #if IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER)
 	cookie = panel_event_notifier_register(
 		PANEL_EVENT_NOTIFICATION_PRIMARY,
-		PANEL_EVENT_NOTIFIER_CLIENT_INPUT_FILTER, drv_data->active_panel,
-		&petc_if_drm_panel_notifier_callback, drv_data);
+		PANEL_EVENT_NOTIFIER_CLIENT_INPUT_FILTER,
+		drv_data->active_panel, &petc_if_drm_panel_notifier_callback,
+		drv_data);
 	if (IS_ERR(cookie)) {
 		ret = PTR_ERR(cookie);
 		pr_err("[PETC_IF] failed to register panel event notifier, ret=%d\n",
