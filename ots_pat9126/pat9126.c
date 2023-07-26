@@ -26,6 +26,7 @@
 #include <linux/soc/qcom/panel_event_notifier.h>
 
 #define WAKE_SENSITIVITY 1
+#define PIXART_PAT9126_SLOP 13
 #define SENSITIVITY_LEN  4 /* range "0" - "255" */
 #define DISPLAY_BLANKED 0
 #define DISPLAY_UNBLANKED 1
@@ -47,6 +48,9 @@ struct pixart_pat9126_data {
 	int state;
 	int display_mode;
 	u8 crown_sensitivity;
+	u8 current_sensitivity;
+	u8 slop;
+	bool wake_handled;
 	struct work_struct work;
 	struct workqueue_struct *workqueue;
 	struct delayed_work polling_work;
@@ -416,6 +420,7 @@ void pat9126_read_motion(struct i2c_client *client, int16_t *dx16, int16_t *dy16
 
 static void pat9126_work_handler(struct work_struct *work)
 {
+	int8_t slop = 0;
 	int16_t delta_x = 0, delta_y = 0;
 	struct delayed_work *dw = to_delayed_work(work);
 	struct pixart_pat9126_data *data = \
@@ -447,7 +452,17 @@ static void pat9126_work_handler(struct work_struct *work)
 	if (delta_x != 0) {
 		/* Send delta_x as REL_WHEEL for rotation */
 		input_set_timestamp(ipdev, timestamp);
-		input_report_rel(ipdev, REL_WHEEL, delta_x);
+		slop = (delta_x < 0) ? -(data->slop) : data->slop;
+		if (WAKE_SENSITIVITY == data->current_sensitivity &&
+			!data->wake_handled) {
+			input_report_rel(ipdev, REL_WHEEL, slop);
+			data->wake_handled = true;
+			pr_info("[PAT9126] WHEEL distance : %d\n", slop);
+		}
+		else {
+			input_report_rel(ipdev, REL_WHEEL, delta_x);
+			pr_info("[PAT9126] WHEEL distance : %d\n", delta_x);
+		}
 		input_sync(ipdev);
 	}
 
@@ -482,6 +497,7 @@ static void pat9126_sensitivity_write(struct pixart_pat9126_data *data,
 
 	pr_info("[PAT9126] set sensitivity: %d\n", sensitivity);
 	pat9126_write(client, PIXART_PAT9126_SET_CPI_RES_X_REG, sensitivity);
+	data->current_sensitivity = sensitivity;
 }
 
 static ssize_t pat9126_sensitivity_store(struct device *dev,
@@ -510,6 +526,33 @@ static ssize_t pat9126_sensitivity_show(struct device *dev,
 
 	pat9126_read(client, PIXART_PAT9126_SET_CPI_RES_X_REG, &tmp);
 	count += sprintf(buf, "0x%2x\n", tmp);
+
+	return count;
+}
+
+static ssize_t pat9126_slop_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf,
+				    size_t count) {
+	struct pixart_pat9126_data *data =
+		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
+
+	if (!kstrtou8(buf, 0, &data->slop)) {
+		return count;
+	}
+
+	return count;
+}
+
+static ssize_t pat9126_slop_show(struct device *dev,
+					struct device_attribute *attr,
+					char *buf) {
+	int count = 0;
+
+	struct pixart_pat9126_data *data =
+		(struct pixart_pat9126_data *) dev_get_drvdata(dev);
+
+	count += sprintf(buf, "0x%2x\n", data->slop);
 
 	return count;
 }
@@ -742,12 +785,16 @@ static DEVICE_ATTR
 static DEVICE_ATTR
 	(pd, S_IRUGO | S_IWUSR | S_IWGRP, pat9126_pd_show, pat9126_pd_store);
 
+static DEVICE_ATTR
+	(slop, S_IRUGO | S_IWUSR | S_IWGRP, pat9126_slop_show, pat9126_slop_store);
+
 static struct attribute *pat9126_attr_list[] = {
 	&dev_attr_crown_sensitivity.attr,
 	&dev_attr_id.attr,
 	&dev_attr_max_sleep_level.attr,
 	&dev_attr_sleep_level.attr,
 	&dev_attr_pd.attr,
+	&dev_attr_slop.attr,
 	NULL,
 };
 
@@ -902,6 +949,7 @@ static int pixart_input_open(struct input_dev *dev) {
 		enable_irq_wake(data->client->irq);
 		pat9126_disable_mot_write_protected(data->client);
 		data->state = PAT9126_STATE_SUSPEND;
+		data->wake_handled = false;
 	}
 
 	mutex_unlock(&data->mtx);
@@ -1009,6 +1057,9 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 	data->state = PAT9126_STATE_ON;
 	data->display_mode = DISPLAY_UNBLANKED;
 	data->crown_sensitivity = PIXART_PAT9126_CPI_RESOLUTION_X;
+	data->current_sensitivity = PIXART_PAT9126_CPI_RESOLUTION_X;
+	data->slop = PIXART_PAT9126_SLOP;
+	data->wake_handled = false;
 
 	ret = pat9126_register_panel_notifier(data);
 	if (ret) {
@@ -1120,6 +1171,7 @@ static int pat9126_display_suspend(struct device *dev)
 
 	/* Set low sensitivity */
 	pat9126_sensitivity_write(data, WAKE_SENSITIVITY);
+	data->wake_handled = false;
 
 	enable_irq_wake(data->client->irq);
 	pat9126_disable_mot_write_protected(data->client);
