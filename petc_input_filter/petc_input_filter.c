@@ -19,6 +19,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/sched.h>
@@ -55,6 +56,10 @@ struct petc_if_dev_data {
 	bool clone_registered;
 };
 
+struct petc_if_clone_config {
+	struct device_node *source_np;
+};
+
 struct petc_if_drv_data {
 	struct platform_device *pdev;
 	struct drm_panel *active_panel;
@@ -64,6 +69,8 @@ struct petc_if_drv_data {
 	spinlock_t device_list_slock;
 	void *notifier_cookie;
 	struct input_dev *key_dev;
+	struct petc_if_clone_config *clone_configs;
+	int num_clone_configs;
 	bool ap_screen_on;
 };
 
@@ -373,38 +380,36 @@ static bool petc_if_filter(struct input_handle *handle, unsigned int type,
 				    type, code, value);
 }
 
+struct petc_if_clone_config *petc_if_get_clone_config(struct petc_if_drv_data *drv_data,
+					  struct input_dev *input)
+{
+	struct petc_if_clone_config *config;
+	int i;
+
+	if (!input->dev.parent) {
+		return NULL;
+	}
+
+	for (i = 0; i < drv_data->num_clone_configs; i++) {
+		config = &drv_data->clone_configs[i];
+		if (input->dev.parent->of_node == config->source_np) {
+			return config;
+		}
+	}
+
+	return NULL;
+}
+
 static bool petc_if_match(struct input_handler *handler, struct input_dev *dev)
 {
 	struct petc_if_drv_data *drv_data =
 		(struct petc_if_drv_data *)handler->private;
 
-	if (dev == drv_data->key_dev) {
-		/* Don't match on petc key dev */
-		return false;
+	if (petc_if_get_clone_config(drv_data, dev) != NULL) {
+		return true;
 	}
 
-	if (dev->id.bustype == BUS_VIRTUAL) {
-		/* Don't match on the clone */
-		return false;
-	}
-
-	if (dev->id.bustype != 0) {
-		/* TODO: b/299198389
-		 *
-		 * We were matching a PnP device and filtering when we shouldn't have.
-		 * This is a temporary workaround since the devices we do want are
-		 * bustype 0. This should be cleaned up with device tree entries to be
-		 * more robust and cleaner.
-		 */
-		return false;
-	}
-
-	if (test_bit(EV_ABS, dev->evbit)) {
-		/* Don't match on a touch device */
-		return false;
-	}
-
-	return true;
+	return false;
 }
 
 static int petc_if_open_clone(struct input_dev *dev) {
@@ -629,6 +634,45 @@ static void petc_if_drm_panel_notifier_callback(
 	return;
 }
 
+static int petc_if_parse_clones(struct petc_if_drv_data *drv_data)
+{
+	struct device_node *np = drv_data->pdev->dev.of_node;
+	struct device_node *source_np;
+	int i, count, ret;
+
+	count = of_count_phandle_with_args(np, "clones", NULL);
+	if (count <= 0) {
+		pr_err("[PETC_IF] failed to find clones, count=%d\n",
+		       count);
+		return -ENODEV;
+	}
+
+	drv_data->clone_configs = kzalloc(
+		sizeof(struct petc_if_clone_config) * count, GFP_KERNEL);
+	if (!drv_data->clone_configs) {
+		pr_err("[PETC_IF] failed to allocate clone configs, count=%d\n", count);
+		return -ENOMEM;
+	}
+
+	drv_data->num_clone_configs = count;
+
+	for (i = 0; i < count; i++) {
+		source_np = of_parse_phandle(np, "clones", i);
+		if (!source_np) {
+			pr_err("[PETC_IF] failed to parse clones[%d]\n", i);
+			ret = -ENODEV;
+			goto err_with_clones;
+		}
+		drv_data->clone_configs[i].source_np = source_np;
+		of_node_put(source_np);
+	}
+	return 0;
+
+err_with_clones:
+	kfree(drv_data->clone_configs);
+	return ret;
+}
+
 static int petc_if_register_panel_notifier(struct petc_if_drv_data *drv_data)
 {
 	struct device_node *np = drv_data->pdev->dev.of_node;
@@ -755,11 +799,18 @@ static int petc_if_probe(struct platform_device *pdev)
 	INIT_WORK(&drv_data->remove_devices_work,
 		  petc_if_remove_devices_work_func);
 
+	ret = petc_if_parse_clones(drv_data);
+	if (ret) {
+		pr_err("[PETC_IF] failed to parse clones in DT, errno:%d\n",
+		       ret);
+		goto err_free_drv_data;
+	}
+
 	ret = petc_if_register_panel_notifier(drv_data);
 	if (ret) {
 		pr_err("[PETC_IF] failed to register panel notifier, errno:%d\n",
 		       ret);
-		goto err_free;
+		goto err_free_clones;
 	}
 
 	ret = petc_if_create_key_dev(drv_data);
@@ -783,7 +834,9 @@ err_free_key_dev:
 	input_unregister_device(drv_data->key_dev);
 err_unregister_notifier:
 	petc_if_unregister_panel_notifier(drv_data);
-err_free:
+err_free_clones:
+	kfree(drv_data->clone_configs);
+err_free_drv_data:
 	kfree(drv_data);
 	return ret;
 }
@@ -799,6 +852,7 @@ static int petc_if_remove(struct platform_device *pdev)
 	input_unregister_device(drv_data->key_dev);
 	petc_if_unregister_panel_notifier(drv_data);
 	flush_work(&drv_data->remove_devices_work);
+	kfree(drv_data->clone_configs);
 	kfree(drv_data);
 
 	return 0;
