@@ -61,6 +61,7 @@ struct petc_if_drv_data {
 	struct list_head removed_device_list;
 	spinlock_t device_list_slock;
 	void *notifier_cookie;
+	struct input_dev *key_dev;
 	bool ap_screen_on;
 };
 
@@ -86,13 +87,15 @@ static void petc_if_send_key(ktime_t timestamp,
 			     struct petc_if_dev_data *dev_data,
 			     uint32_t keycode)
 {
-	input_set_timestamp(dev_data->clone_dev, timestamp);
-	input_report_key(dev_data->clone_dev, keycode, 1);
-	input_sync(dev_data->clone_dev);
+	struct input_dev *key_dev = dev_data->drv_data->key_dev;
 
-	input_set_timestamp(dev_data->clone_dev, timestamp);
-	input_report_key(dev_data->clone_dev, keycode, 0);
-	input_sync(dev_data->clone_dev);
+	input_set_timestamp(key_dev, timestamp);
+	input_report_key(key_dev, keycode, 1);
+	input_sync(key_dev);
+
+	input_set_timestamp(key_dev, timestamp);
+	input_report_key(key_dev, keycode, 0);
+	input_sync(key_dev);
 }
 
 static void petc_if_add_device(struct petc_if_drv_data *drv_data,
@@ -368,6 +371,14 @@ static bool petc_if_filter(struct input_handle *handle, unsigned int type,
 
 static bool petc_if_match(struct input_handler *handler, struct input_dev *dev)
 {
+	struct petc_if_drv_data *drv_data =
+		(struct petc_if_drv_data *)handler->private;
+
+	if (dev == drv_data->key_dev) {
+		/* Don't match on petc key dev */
+		return false;
+	}
+
 	if (dev->id.bustype == BUS_VIRTUAL) {
 		/* Don't match on the clone */
 		return false;
@@ -390,6 +401,30 @@ static bool petc_if_match(struct input_handler *handler, struct input_dev *dev)
 	}
 
 	return true;
+}
+
+static int petc_if_open_clone(struct input_dev *dev) {
+	struct input_handle *handle =
+		(struct input_handle *) input_get_drvdata(dev);
+	int error;
+
+	pr_info("[PETC_IF]: Opening clone %s\n", dev->name);
+	error = input_open_device(handle);
+	if (error) {
+		pr_err("[PETC_IF] Failed to open input device, error %d\n",
+		       error);
+		return error;
+	}
+
+	return 0;
+}
+
+static void petc_if_close_clone(struct input_dev *dev) {
+	struct input_handle *handle =
+		(struct input_handle *) input_get_drvdata(dev);
+
+	pr_info("[PETC_IF]: Closing clone %s\n", dev->name);
+	input_close_device(handle);
 }
 
 static int petc_if_dev_connect(struct input_handler *handler,
@@ -415,6 +450,8 @@ static int petc_if_dev_connect(struct input_handler *handler,
 
 	clone_dev->name = dev->name;
 	clone_dev->id.bustype = BUS_VIRTUAL;
+	clone_dev->open = petc_if_open_clone;
+	clone_dev->close = petc_if_close_clone;
 
 	memcpy(clone_dev->evbit, dev->evbit, sizeof(dev->evbit));
 	memcpy(clone_dev->keybit, dev->keybit, sizeof(dev->keybit));
@@ -426,13 +463,6 @@ static int petc_if_dev_connect(struct input_handler *handler,
 	memcpy(clone_dev->ffbit, dev->ffbit, sizeof(dev->ffbit));
 	memcpy(clone_dev->swbit, dev->swbit, sizeof(dev->swbit));
 	memcpy(clone_dev->propbit, dev->propbit, sizeof(dev->propbit));
-
-	input_set_capability(clone_dev, EV_KEY, KEY_WAKEUP);
-
-	if (test_bit(EV_REL, dev->evbit)) {
-		input_set_capability(clone_dev, EV_KEY, KEY_UP);
-		input_set_capability(clone_dev, EV_KEY, KEY_DOWN);
-	}
 
 	dev_data->handle.dev = dev;
 	dev_data->handle.handler = handler;
@@ -454,12 +484,7 @@ static int petc_if_dev_connect(struct input_handler *handler,
 		goto err_free_device;
 	}
 
-	error = input_open_device(&dev_data->handle);
-	if (error) {
-		pr_err("[PETC_IF] Failed to open input device, error %d\n",
-		       error);
-		goto err_unregister_handle;
-	}
+	input_set_drvdata(clone_dev, &dev_data->handle);
 
 	/* The device can't be registered here because connect() is called
 	 * while input_mutex is held, so queue it for registration.
@@ -470,8 +495,6 @@ static int petc_if_dev_connect(struct input_handler *handler,
 
 	return 0;
 
-err_unregister_handle:
-	input_unregister_handle(&dev_data->handle);
 err_free_device:
 	input_free_device(clone_dev);
 err_free:
@@ -487,7 +510,6 @@ static void petc_if_dev_disconnect(struct input_handle *handle)
 
 	pr_debug("[PETC_IF] device disconnected\n");
 
-	input_close_device(handle);
 	input_unregister_handle(handle);
 
 	/* The device can't be removed here because disconnect() is called
@@ -663,6 +685,37 @@ static void petc_if_unregister_panel_notifier(struct petc_if_drv_data *drv_data)
 		panel_event_notifier_unregister(drv_data->notifier_cookie);
 }
 
+static int petc_if_create_key_dev(struct petc_if_drv_data *drv_data)
+{
+	struct input_dev *key_dev;
+	int error;
+
+	key_dev = input_allocate_device();
+	if (key_dev == NULL) {
+		pr_err("[PETC_IF] Failed to allocate key_dev\n");
+		return -ENOMEM;
+	}
+
+	key_dev->name = "petc";
+	key_dev->phys = "input/petc";
+
+	input_set_capability(key_dev, EV_KEY, KEY_WAKEUP);
+	input_set_capability(key_dev, EV_KEY, KEY_UP);
+	input_set_capability(key_dev, EV_KEY, KEY_DOWN);
+
+	error = input_register_device(key_dev);
+	if (error) {
+		pr_err("[PETC_IF] Failed to register key_dev, error %d\n",
+		       error);
+		input_free_device(key_dev);
+		return error;
+	}
+
+	drv_data->key_dev = key_dev;
+
+	return 0;
+}
+
 static int petc_if_probe(struct platform_device *pdev)
 {
 	struct petc_if_drv_data *drv_data;
@@ -690,6 +743,12 @@ static int petc_if_probe(struct platform_device *pdev)
 		goto err_free;
 	}
 
+	ret = petc_if_create_key_dev(drv_data);
+	if (ret) {
+		pr_err("[PETC_IF] failed to create key dev, errno:%d\n", ret);
+		goto err_unregister_notifier;
+	}
+
 	petc_if_handler.private = drv_data;
 
 	ret = input_register_handler(&petc_if_handler);
@@ -697,11 +756,12 @@ static int petc_if_probe(struct platform_device *pdev)
 		pr_err("[PETC_IF] failed to register input handler, errno:%d\n",
 		       ret);
 		petc_if_handler.private = NULL;
-		goto err_unregister_notifier;
+		goto err_free_key_dev;
 	}
 
 	return 0;
-
+err_free_key_dev:
+	input_unregister_device(drv_data->key_dev);
 err_unregister_notifier:
 	petc_if_unregister_panel_notifier(drv_data);
 err_free:
@@ -717,6 +777,7 @@ static int petc_if_remove(struct platform_device *pdev)
 	pr_debug("[PETC_IF] unloading driver\n");
 
 	input_unregister_handler(&petc_if_handler);
+	input_unregister_device(drv_data->key_dev);
 	petc_if_unregister_panel_notifier(drv_data);
 	flush_work(&drv_data->remove_devices_work);
 	kfree(drv_data);
