@@ -8,6 +8,7 @@
 #define __PIXART_OTS_H_
 
 #define PAT9126_DEV_NAME	"pixart_pat9126"
+#define PAT9126_DEV_PHYS	"input/rotary"
 #define BUF_SIZE		2
 #define RESET_DELAY_US		1000
 #define VDD_VTG_MIN_UV		1800000

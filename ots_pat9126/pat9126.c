@@ -1017,6 +1017,7 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 	i2c_set_clientdata(client, data);
 	input_set_drvdata(input, data);
 	input->name = PAT9126_DEV_NAME;
+	input->phys = PAT9126_DEV_PHYS;
 	input->open = pixart_input_open;
 	input->close = pixart_input_close;
 
