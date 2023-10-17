@@ -229,8 +229,6 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 	}
 
 	if (petc_if_is_false_interactive(dev_data)) {
-		pr_debug("[PETC_IF] injecting wakekey\n");
-
 		event = petc_if_peek_first_queued_event(dev_data);
 		if (event == NULL) {
 			pr_warn("[PETC_IF] event queue unexpectedly empty\n");
@@ -239,14 +237,18 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 
 		if (event->type == EV_REL && event->code == REL_WHEEL) {
 			if (event->value > 0) {
+				pr_info("[PETC_IF] Sending KEY_DOWN\n");
 				petc_if_send_key(event->timestamp, dev_data,
 						 KEY_DOWN);
 			} else if (event->value < 0) {
+				pr_info("[PETC_IF] Sending KEY_UP\n");
 				petc_if_send_key(event->timestamp, dev_data,
 						 KEY_UP);
 			}
+			pr_info("[PETC_IF] (suppressed REL_WHEEL)\n");
 			petc_if_get_queued_event(dev_data);
 		} else {
+			pr_info("[PETC_IF] Sending KEY_WAKEUP\n");
 			petc_if_send_key(event->timestamp, dev_data,
 					 KEY_WAKEUP);
 		}
