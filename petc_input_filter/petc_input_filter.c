@@ -62,6 +62,7 @@ struct petc_if_clone_config {
 
 struct petc_if_drv_data {
 	struct platform_device *pdev;
+	struct input_handler *handler;
 	struct drm_panel *active_panel;
 	struct work_struct remove_devices_work;
 	struct list_head device_list;
@@ -314,8 +315,6 @@ static void petc_if_register_work_func(struct work_struct *work)
 		       error);
 		input_unregister_handle(&dev_data->handle);
 		input_free_device(dev_data->clone_dev);
-		kfree(dev_data->clone_name);
-		kfree(dev_data);
 		return;
 	}
 
@@ -330,8 +329,6 @@ static void petc_if_remove_device(struct petc_if_dev_data *dev_data)
 	cancel_delayed_work_sync(&dev_data->delayed_work);
 	petc_if_free_queued_events(dev_data);
 	input_unregister_device(dev_data->clone_dev);
-	kfree(dev_data->clone_name);
-	kfree(dev_data);
 }
 
 struct petc_if_dev_data *
@@ -443,32 +440,36 @@ static int petc_if_dev_connect(struct input_handler *handler,
 			       const struct input_device_id *id)
 {
 	struct petc_if_dev_data *dev_data;
+	struct petc_if_drv_data *drv_data = handler->private;
 	struct input_dev *clone_dev;
+	struct device *owner = &drv_data->pdev->dev;
 	size_t clone_name_size;
 	int error;
 
 	pr_debug("[PETC_IF] device connected\n");
 
-	dev_data = kzalloc(sizeof(struct petc_if_dev_data), GFP_KERNEL);
-	if (!dev_data)
+	clone_dev = devm_input_allocate_device(owner);
+	if (clone_dev == NULL) {
+		pr_err("[PETC_IF] Failed to allocate clone_dev\n");
 		return -ENOMEM;
+	}
+
+	dev_data = devm_kzalloc(owner, sizeof(struct petc_if_dev_data),
+				GFP_KERNEL);
+	if (!dev_data) {
+		error = -ENOMEM;
+		goto err_free_device;
+	}
 
 	clone_name_size = strlen(dev->name) + sizeof(PETC_PREFIX);
-	dev_data->clone_name = kzalloc(clone_name_size, GFP_KERNEL);
+	dev_data->clone_name = devm_kzalloc(owner, clone_name_size, GFP_KERNEL);
 	if (!dev_data->clone_name) {
 		pr_err("[PETC_IF] Failed to allocate clone_name\n");
 		error = -ENOMEM;
-		goto err_free_dev_data;
+		goto err_free_device;
 	}
 	strncpy(dev_data->clone_name, PETC_PREFIX, clone_name_size);
 	strlcat(dev_data->clone_name, dev->name, clone_name_size);
-
-	clone_dev = input_allocate_device();
-	if (clone_dev == NULL) {
-		pr_err("[PETC_IF] Failed to allocate clone_dev\n");
-		error = -ENOMEM;
-		goto err_free_clone_name;
-	}
 
 	clone_dev->name = dev_data->clone_name;
 	clone_dev->id.bustype = BUS_VIRTUAL;
@@ -493,7 +494,7 @@ static int petc_if_dev_connect(struct input_handler *handler,
 	dev_data->handle.name = PETC_HANDLE_NAME;
 	dev_data->handle.private = dev_data;
 	dev_data->clone_dev = clone_dev;
-	dev_data->drv_data = handler->private;
+	dev_data->drv_data = drv_data;
 
 	spin_lock_init(&dev_data->event_list_slock);
 	INIT_LIST_HEAD(&dev_data->event_list);
@@ -521,10 +522,6 @@ static int petc_if_dev_connect(struct input_handler *handler,
 
 err_free_device:
 	input_free_device(clone_dev);
-err_free_clone_name:
-	kfree(dev_data->clone_name);
-err_free_dev_data:
-	kfree(dev_data);
 	return error;
 }
 
@@ -567,15 +564,6 @@ static const struct input_device_id petc_if_device_ids[] = {
 };
 
 MODULE_DEVICE_TABLE(input, petc_if_device_ids);
-
-static struct input_handler petc_if_handler = {
-	.filter = petc_if_filter,
-	.match = petc_if_match,
-	.connect = petc_if_dev_connect,
-	.disconnect = petc_if_dev_disconnect,
-	.name = PETC_DEV_NAME,
-	.id_table = petc_if_device_ids,
-};
 
 void petc_if_display_suspend(struct petc_if_drv_data *drv_data)
 {
@@ -640,7 +628,7 @@ static int petc_if_parse_clones(struct petc_if_drv_data *drv_data)
 {
 	struct device_node *np = drv_data->pdev->dev.of_node;
 	struct device_node *source_np;
-	int i, count, ret;
+	int i, count;
 
 	count = of_count_phandle_with_args(np, "clones", NULL);
 	if (count <= 0) {
@@ -649,7 +637,7 @@ static int petc_if_parse_clones(struct petc_if_drv_data *drv_data)
 		return -ENODEV;
 	}
 
-	drv_data->clone_configs = kzalloc(
+	drv_data->clone_configs = devm_kzalloc(&drv_data->pdev->dev,
 		sizeof(struct petc_if_clone_config) * count, GFP_KERNEL);
 	if (!drv_data->clone_configs) {
 		pr_err("[PETC_IF] failed to allocate clone configs, count=%d\n", count);
@@ -662,17 +650,12 @@ static int petc_if_parse_clones(struct petc_if_drv_data *drv_data)
 		source_np = of_parse_phandle(np, "clones", i);
 		if (!source_np) {
 			pr_err("[PETC_IF] failed to parse clones[%d]\n", i);
-			ret = -ENODEV;
-			goto err_with_clones;
+			return -ENODEV;
 		}
 		drv_data->clone_configs[i].source_np = source_np;
 		of_node_put(source_np);
 	}
 	return 0;
-
-err_with_clones:
-	kfree(drv_data->clone_configs);
-	return ret;
 }
 
 static int petc_if_register_panel_notifier(struct petc_if_drv_data *drv_data)
@@ -755,7 +738,7 @@ static int petc_if_create_key_dev(struct petc_if_drv_data *drv_data)
 	struct input_dev *key_dev;
 	int error;
 
-	key_dev = input_allocate_device();
+	key_dev = devm_input_allocate_device(&drv_data->pdev->dev);
 	if (key_dev == NULL) {
 		pr_err("[PETC_IF] Failed to allocate key_dev\n");
 		return -ENOMEM;
@@ -772,7 +755,6 @@ static int petc_if_create_key_dev(struct petc_if_drv_data *drv_data)
 	if (error) {
 		pr_err("[PETC_IF] Failed to register key_dev, error %d\n",
 		       error);
-		input_free_device(key_dev);
 		return error;
 	}
 
@@ -784,11 +766,13 @@ static int petc_if_create_key_dev(struct petc_if_drv_data *drv_data)
 static int petc_if_probe(struct platform_device *pdev)
 {
 	struct petc_if_drv_data *drv_data;
+	struct input_handler *handler;
 	int ret;
 
 	pr_debug("[PETC_IF] loading driver\n");
 
-	drv_data = kzalloc(sizeof(struct petc_if_drv_data), GFP_KERNEL);
+	drv_data = devm_kzalloc(&pdev->dev, sizeof(struct petc_if_drv_data),
+				GFP_KERNEL);
 	if (!drv_data)
 		return -ENOMEM;
 
@@ -805,14 +789,14 @@ static int petc_if_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_err("[PETC_IF] failed to parse clones in DT, errno:%d\n",
 		       ret);
-		goto err_free_drv_data;
+		return ret;
 	}
 
 	ret = petc_if_register_panel_notifier(drv_data);
 	if (ret) {
 		pr_err("[PETC_IF] failed to register panel notifier, errno:%d\n",
 		       ret);
-		goto err_free_clones;
+		return ret;
 	}
 
 	ret = petc_if_create_key_dev(drv_data);
@@ -821,41 +805,44 @@ static int petc_if_probe(struct platform_device *pdev)
 		goto err_unregister_notifier;
 	}
 
-	petc_if_handler.private = drv_data;
+	handler = devm_kzalloc(&pdev->dev, sizeof(struct petc_if_drv_data),
+				GFP_KERNEL);
+	if (!handler) {
+		return -ENOMEM;
+	}
 
-	ret = input_register_handler(&petc_if_handler);
+	handler->filter = petc_if_filter;
+	handler->match = petc_if_match;
+	handler->connect = petc_if_dev_connect;
+	handler->disconnect = petc_if_dev_disconnect;
+	handler->name = PETC_DEV_NAME;
+	handler->id_table = petc_if_device_ids;
+	handler->private = drv_data;
+	drv_data->handler = handler;
+
+	ret = input_register_handler(handler);
 	if (ret) {
 		pr_err("[PETC_IF] failed to register input handler, errno:%d\n",
 		       ret);
-		petc_if_handler.private = NULL;
-		goto err_free_key_dev;
+		goto err_unregister_notifier;
 	}
 
 	return 0;
-err_free_key_dev:
-	input_unregister_device(drv_data->key_dev);
+
 err_unregister_notifier:
 	petc_if_unregister_panel_notifier(drv_data);
-err_free_clones:
-	kfree(drv_data->clone_configs);
-err_free_drv_data:
-	kfree(drv_data);
 	return ret;
 }
 
 static int petc_if_remove(struct platform_device *pdev)
 {
 	struct petc_if_drv_data *drv_data = platform_get_drvdata(pdev);
-	petc_if_handler.private = NULL;
 
 	pr_debug("[PETC_IF] unloading driver\n");
 
-	input_unregister_handler(&petc_if_handler);
-	input_unregister_device(drv_data->key_dev);
+	input_unregister_handler(drv_data->handler);
 	petc_if_unregister_panel_notifier(drv_data);
 	flush_work(&drv_data->remove_devices_work);
-	kfree(drv_data->clone_configs);
-	kfree(drv_data);
 
 	return 0;
 }
@@ -872,7 +859,8 @@ static struct platform_driver petc_if_driver = {
 		.of_match_table = of_match_ptr(petc_if_dt_match),
 	},
 	.probe = petc_if_probe,
-	.remove = petc_if_remove};
+	.remove = petc_if_remove
+};
 
 module_platform_driver(petc_if_driver);
 
