@@ -32,6 +32,7 @@
 #include "nanohub_exports.h"
 
 #define WAKEUP_WAIT_MAX msecs_to_jiffies(500)
+#define SIM_KEY_ROTATE_VALUE 250
 #define PETC_PREFIX "petc_"
 
 struct petc_input_event {
@@ -237,21 +238,16 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 		}
 
 		if (event->type == EV_REL && event->code == REL_WHEEL) {
-			if (event->value > 0) {
-				pr_info("[PETC_IF] Sending KEY_DOWN\n");
-				petc_if_send_key(event->timestamp, dev_data,
-						 KEY_DOWN);
-			} else if (event->value < 0) {
-				pr_info("[PETC_IF] Sending KEY_UP\n");
-				petc_if_send_key(event->timestamp, dev_data,
-						 KEY_UP);
-			}
-			pr_info("[PETC_IF] (suppressed REL_WHEEL)\n");
-			petc_if_get_queued_event(dev_data);
-		} else {
 			pr_info("[PETC_IF] Sending KEY_WAKEUP\n");
 			petc_if_send_key(event->timestamp, dev_data,
-					 KEY_WAKEUP);
+				             KEY_WAKEUP);
+			if (event->value > 0) {
+				event->value = SIM_KEY_ROTATE_VALUE;
+			} else if (event->value < 0) {
+				event->value = -SIM_KEY_ROTATE_VALUE;
+			}
+			pr_info("[PETC_IF] Sending large REL_WHEEL event with value=%d\n",
+					event->value);
 		}
 
 		pr_debug("[PETC_IF] delayed work scheduled\n");
