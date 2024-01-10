@@ -80,7 +80,7 @@ struct petc_if_drv_data {
 };
 
 static bool petc_if_gating_wheel_events(struct petc_if_drv_data *drv_data,
-										ktime_t timestamp)
+					ktime_t timestamp)
 {
 	if (timestamp < drv_data->wheel_event_gate_end_time) {
 			pr_debug("[PETC_IF] Gating events\n");
@@ -191,19 +191,26 @@ petc_if_peek_first_queued_event(struct petc_if_dev_data *dev_data)
 	return event;
 }
 
+static void petc_if_dispatch_queued_event(struct petc_if_dev_data *dev_data,
+					  struct petc_input_event *event)
+{
+	pr_debug(
+		"[PETC_IF] dispatched queued input event: type=%d code=%d value=%d\n",
+		event->type, event->code, event->value);
+	input_set_timestamp(dev_data->clone_dev, event->timestamp);
+	input_event(dev_data->clone_dev, event->type, event->code,
+		    event->value);
+}
+
 static void petc_if_process_queued_events(struct petc_if_dev_data *dev_data)
 {
 	struct petc_input_event *event;
 
 	while ((event = petc_if_get_queued_event(dev_data))) {
-		if (!petc_if_gating_wheel_events(dev_data->drv_data, event->timestamp) ||
-			event->code != REL_WHEEL) {
-			pr_debug(
-				"[PETC_IF] dispatched queued input event: type=%d code=%d value=%d\n",
-				event->type, event->code, event->value);
-			input_set_timestamp(dev_data->clone_dev, event->timestamp);
-			input_event(dev_data->clone_dev, event->type, event->code,
-					    event->value);
+		if (!petc_if_gating_wheel_events(dev_data->drv_data,
+						 event->timestamp) ||
+		    event->code != REL_WHEEL) {
+			petc_if_dispatch_queued_event(dev_data, event);
 		}
 		kfree(event);
 	}
@@ -258,8 +265,7 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 	if (petc_if_is_false_interactive(dev_data)) {
 		if (event->type == EV_REL && event->code == REL_WHEEL) {
 			pr_info("[PETC_IF] Sending KEY_WAKEUP\n");
-			petc_if_send_key(event->timestamp, dev_data,
-				             KEY_WAKEUP);
+			petc_if_send_key(event->timestamp, dev_data, KEY_WAKEUP);
 			if (event->value > 0) {
 				event->value = SIM_KEY_ROTATE_VALUE;
 			} else if (event->value < 0) {
@@ -272,14 +278,22 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 		pr_debug("[PETC_IF] delayed work scheduled\n");
 		schedule_delayed_work(&dev_data->delayed_work, WAKEUP_WAIT_MAX);
 	} else {
-		petc_if_process_queued_events(dev_data);
 		if (!petc_if_is_ap_screen_on(dev_data->drv_data) &&
-			event->type == EV_REL && event->code == REL_WHEEL &&
-			!petc_if_gating_wheel_events(dev_data->drv_data,
-										 event->timestamp)) {
-			dev_data->drv_data->wheel_event_gate_end_time = event->timestamp +
-				ms_to_ktime(GATING_DURATION);
+		    event->type == EV_REL && event->code == REL_WHEEL &&
+		    !petc_if_gating_wheel_events(dev_data->drv_data,
+						 event->timestamp)) {
+			/* Ignore REL_WHEEL events for GATING_DURATION. */
+			dev_data->drv_data->wheel_event_gate_end_time =
+				event->timestamp + ms_to_ktime(GATING_DURATION);
+			/* Dispatch the peeked event. */
+			petc_if_dispatch_queued_event(dev_data, event);
 		}
+
+		/* The peeked event will be removed by
+		 * petc_if_process_queued_events().
+		 */
+
+		petc_if_process_queued_events(dev_data);
 	}
 }
 
