@@ -30,6 +30,18 @@
 #define SENSITIVITY_LEN  4 /* range "0" - "255" */
 #define DISPLAY_BLANKED 0
 #define DISPLAY_UNBLANKED 1
+#define MAX_PROP_SIZE 32
+
+enum pat9126_supplies {
+	PAT9126_SUPPLY_VLD,
+	PAT9126_SUPPLY_VDD,
+	PAT9126_NUM_SUPPLIES,
+};
+
+static const char *pat9126_supply_names[PAT9126_NUM_SUPPLIES] = {
+	[PAT9126_SUPPLY_VLD] = "pixart,vld",
+	[PAT9126_SUPPLY_VDD] = "pixart,vdd",
+};
 
 struct pixart_pat9126_data {
 	struct i2c_client *client;
@@ -41,10 +53,6 @@ struct pixart_pat9126_data {
 	bool press_en;
 	bool inverse_x;
 	bool inverse_y;
-	u32 vdd_active_load;
-	u32 vld_active_load;
-	u32 vdd_sleep_load;
-	u32 vld_sleep_load;
 	int state;
 	int display_mode;
 	u8 crown_sensitivity;
@@ -58,8 +66,10 @@ struct pixart_pat9126_data {
 	struct drm_panel *active_panel;
 	void *notifier_cookie;
 	struct mutex mtx;
-	struct regulator *vdd_supply;
-	struct regulator *vld_supply;
+	struct regulator_bulk_data supplies[PAT9126_NUM_SUPPLIES];
+	u32 active_load[PAT9126_NUM_SUPPLIES];
+	u32 sleep_load[PAT9126_NUM_SUPPLIES];
+	u32 voltage[PAT9126_NUM_SUPPLIES];
 };
 
 #define PAT9126_STATE_SUSPEND 0
@@ -84,18 +94,14 @@ static int pat9126_display_resume(struct device *dev);
 
 static int pat9126_set_loads_active(struct pixart_pat9126_data *data)
 {
-	int ret;
+	int ret, i;
 
-	ret = regulator_set_load(data->vdd_supply, data->vdd_active_load);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to set vdd regulator load\n");
-		return ret;
-	}
-
-	ret = regulator_set_load(data->vld_supply, data->vld_active_load);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to set vld regulator load\n");
-		return ret;
+	for (i=0; i<ARRAY_SIZE(data->supplies); i++) {
+		ret = regulator_set_load(data->supplies[i].consumer, data->active_load[i]);
+		if (ret) {
+			pr_err("[PAT9126]: Failed to set regulator load\n");
+			return ret;
+		}
 	}
 
 	return 0;
@@ -103,18 +109,14 @@ static int pat9126_set_loads_active(struct pixart_pat9126_data *data)
 
 static int pat9126_set_loads_sleep(struct pixart_pat9126_data *data)
 {
-	int ret;
+	int ret, i;
 
-	ret = regulator_set_load(data->vdd_supply, data->vdd_sleep_load);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to set vdd regulator load\n");
-		return ret;
-	}
-
-	ret = regulator_set_load(data->vld_supply, data->vld_sleep_load);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to set vld regulator load\n");
-		return ret;
+	for (i=0; i<ARRAY_SIZE(data->supplies); i++) {
+		ret = regulator_set_load(data->supplies[i].consumer, data->sleep_load[i]);
+		if (ret) {
+			pr_err("[PAT9126]: Failed to set regulator load\n");
+			return ret;
+		}
 	}
 
 	return 0;
@@ -124,15 +126,9 @@ static int pat9126_enable_regulators(struct pixart_pat9126_data *data)
 {
 	int ret;
 
-	ret = regulator_enable(data->vdd_supply);
+	ret = regulator_bulk_enable(ARRAY_SIZE(data->supplies), data->supplies);
 	if (ret) {
-		pr_err("[PAT9126]: Failed to enable vdd regulator\n");
-		return ret;
-	}
-
-	ret = regulator_enable(data->vld_supply);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to enable vld regulator\n");
+		pr_err("[PAT9126]: Failed to enable regulators\n");
 		return ret;
 	}
 
@@ -143,14 +139,9 @@ static void pat9126_disable_regulators(struct pixart_pat9126_data *data)
 {
 	int ret;
 
-	ret = regulator_disable(data->vld_supply);
+	ret = regulator_bulk_disable(ARRAY_SIZE(data->supplies), data->supplies);
 	if (ret) {
 		pr_err("[PAT9126]: Failed to disable vld regulator\n");
-	}
-
-	ret = regulator_disable(data->vdd_supply);
-	if (ret) {
-		pr_err("[PAT9126]: Failed to disable vdd regulator\n");
 	}
 }
 
@@ -806,8 +797,9 @@ static int pat9126_parse_dt(struct device *dev,
 		struct pixart_pat9126_data *data)
 {
 	struct device_node *np = dev->of_node;
+	char prop[MAX_PROP_SIZE];
 	u32 temp_val;
-	int ret;
+	int ret, i;
 
 	data->inverse_x = of_property_read_bool(np, "pixart,inverse-x");
 	data->inverse_y = of_property_read_bool(np, "pixart,inverse-y");
@@ -823,55 +815,45 @@ static int pat9126_parse_dt(struct device *dev,
 		}
 	}
 
-	ret = of_property_read_u32(np, "pixart,vdd-active-load",
-					&temp_val);
-	if (!ret) {
-		data->vdd_active_load = temp_val;
-	} else {
-		dev_err(dev, "Unable to parse vdd-active-load\n");
+	for (i = 0; i < PAT9126_NUM_SUPPLIES; i++) {
+		data->supplies[i].supply = pat9126_supply_names[i];
+
+		snprintf(prop, MAX_PROP_SIZE, "%s-active-load", pat9126_supply_names[i]);
+		ret = of_property_read_u32(np, prop, &temp_val);
+		if (!ret) {
+			data->active_load[i] = temp_val;
+		} else {
+			dev_err(dev, "Unable to parse %s\n", prop);
+			return ret;
+		}
+
+		snprintf(prop, MAX_PROP_SIZE, "%s-sleep-load", pat9126_supply_names[i]);
+		ret = of_property_read_u32(np, prop, &temp_val);
+		if (!ret) {
+			data->sleep_load[i] = temp_val;
+		} else {
+			dev_err(dev, "Unable to parse %s\n", prop);
+			return ret;
+		}
+
+		snprintf(prop, MAX_PROP_SIZE, "%s-voltage", pat9126_supply_names[i]);
+		ret = of_property_read_u32(np, prop, &temp_val);
+		if (!ret) {
+			data->voltage[i] = temp_val;
+		} else {
+			dev_err(dev, "Unable to parse %s\n", prop);
+			return ret;
+		}
+	}
+
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(data->supplies), data->supplies);
+	if (ret) {
+		dev_err(dev, "Failed to get supplies, ret=%d\n", ret);
 		return ret;
 	}
 
-	ret = of_property_read_u32(np, "pixart,vld-active-load",
-					&temp_val);
-	if (!ret) {
-		data->vld_active_load = temp_val;
-	} else {
-		dev_err(dev, "Unable to parse vld-active-load\n");
-		return ret;
-	}
-
-	ret = of_property_read_u32(np, "pixart,vdd-sleep-load",
-					&temp_val);
-	if (!ret) {
-		data->vdd_sleep_load = temp_val;
-	} else {
-		dev_err(dev, "Unable to parse vdd-sleep-load\n");
-		return ret;
-	}
-
-	ret = of_property_read_u32(np, "pixart,vld-sleep-load",
-					&temp_val);
-	if (!ret) {
-		data->vld_sleep_load = temp_val;
-	} else {
-		dev_err(dev, "Unable to parse vld-sleep-load\n");
-		return ret;
-	}
-
-	data->vld_supply = devm_regulator_get(dev, "pixart,vld");
-	if (IS_ERR(data->vld_supply)) {
-		ret = PTR_ERR(data->vld_supply);
-		dev_err(dev, "get vld regulator failed, ret=%d\n", ret);
-		return ret;
-	}
-
-	data->vdd_supply = devm_regulator_get(dev, "pixart,vdd");
-	if (IS_ERR(data->vdd_supply)) {
-		ret = PTR_ERR(data->vdd_supply);
-		dev_err(dev, "get vdd regulator failed, ret=%d\n", ret);
-		return ret;
-	}
+	for (i = 0; i < PAT9126_NUM_SUPPLIES; i++)
+		regulator_set_voltage(data->supplies[i].consumer, data->voltage[i], data->voltage[i]);
 
 	return 0;
 }
