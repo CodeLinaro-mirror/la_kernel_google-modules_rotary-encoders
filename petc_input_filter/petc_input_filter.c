@@ -273,12 +273,12 @@ static void petc_if_immediate_work_func(struct work_struct *work)
 			}
 			pr_info("[PETC_IF] Queuing large REL_WHEEL event with value=%d\n",
 					event->value);
-		}
-		else if (event->type == EV_KEY && event->code == KEY_POWER) {
+		} else if (event->type == EV_KEY) {
 			pr_info("[PETC_IF] Sending KEY_WAKEUP\n");
 			petc_if_send_key(event->timestamp, dev_data, KEY_WAKEUP);
 
-			pr_info("[PETC_IF] Queuing KEY_POWER");
+			pr_info("[PETC_IF] Queuing key press with code=%u value=%d\n",
+				event->code, event->value);
 		}
 
 		pr_debug("[PETC_IF] delayed work scheduled\n");
