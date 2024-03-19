@@ -59,8 +59,6 @@ struct pixart_pat9126_data {
 	u8 current_sensitivity;
 	u8 slop;
 	bool wake_handled;
-	struct work_struct work;
-	struct workqueue_struct *workqueue;
 	struct delayed_work polling_work;
 	struct delayed_work resume_work;
 	struct drm_panel *active_panel;
@@ -468,7 +466,7 @@ static irqreturn_t pat9126_irq(int irq, void *dev_data)
 	bool result = false;
 
 	disable_irq_nosync(irq);
-	if (!work_pending(&data->work)) {
+	if (!delayed_work_pending(&data->polling_work)) {
 		result = schedule_delayed_work(&data->polling_work, msecs_to_jiffies(10));
 		if (result == false) {
 			/* queue_work fail */
@@ -1011,12 +1009,13 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 	}
 
 	ret = pinctrl_pm_select_default_state(dev);
-	if (ret < 0)
+	if (ret < 0) {
 		dev_err(dev, "Could not set pin to active state %d\n", ret);
-
+		goto err_input_register;
+	}
 	ret = pat9126_set_loads_active(data);
 	if (ret < 0) {
-		return ret;
+		goto err_input_register;
 	}
 
 	ret = pat9126_enable_regulators(data);
@@ -1074,10 +1073,12 @@ static int pat9126_i2c_probe(struct i2c_client *client,
 err_sysfs_create:
 	disable_irq(client->irq);
 err_request_threaded_irq:
-	cancel_work_sync(&data->work);
-	destroy_workqueue(data->workqueue);
+	cancel_delayed_work_sync(&data->polling_work);
+	cancel_delayed_work_sync(&data->resume_work);
 err_regulators:
 	pat9126_disable_regulators(data);
+err_input_register:
+	input_unregister_device(data->input);
 
 	return ret;
 }
@@ -1089,9 +1090,19 @@ static int pat9126_i2c_remove(struct i2c_client *client)
 	struct pixart_pat9126_data *data = i2c_get_clientdata(client);
 
 	dev_dbg(dev, "%s\n", __func__);
+
+	sysfs_remove_group(&client->dev.kobj, &pat9126_attr_grp);
+
+	disable_irq(client->irq);
+
 	if (data) {
+		cancel_delayed_work_sync(&data->polling_work);
+		cancel_delayed_work_sync(&data->resume_work);
+
 		pat9126_unregister_panel_notifier(data);
 		pat9126_disable_regulators(data);
+
+		input_unregister_device(data->input);
 	}
 
 	return ret;
