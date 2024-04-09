@@ -1,5 +1,5 @@
-EXTRA_INCLUDE := -I$(KERNEL_SRC)/../google-modules/nanohub/
-EXTRA_SYMBOLS := $(OUT_DIR)/../google-modules/nanohub/Module.symvers
+EXTRA_INCLUDE := -I$(KERNEL_SRC)/../google-modules/display/watch/mcu-offload/mcu_display/include
+EXTRA_SYMBOLS := $(OUT_DIR)/../google-modules/display/watch/mcu-offload/mcu_display/Module.symvers
 
 default: all
 

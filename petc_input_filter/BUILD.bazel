@@ -12,7 +12,7 @@ kernel_module(
         "**/*.h",
     ]) + [
         "Kbuild",
-        "//private/google-modules/nanohub:nanohub_headers",
+        "//private/google-modules/display/watch/mcu-offload/mcu_display:mcu_display_headers",
     ],
     outs = [
         "petc_input_filter.ko",
@@ -22,6 +22,6 @@ kernel_module(
         "//private/devices/google:__subpackages__",
     ],
     deps = [
-        "//private/google-modules/nanohub",
+        "//private/google-modules/display/watch/mcu-offload/mcu_display",
     ],
 )

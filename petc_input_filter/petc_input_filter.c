@@ -29,7 +29,7 @@
 #include <linux/version.h>
 
 #include "petc_input_filter.h"
-#include "nanohub_exports.h"
+#include "mcu_display_exports.h"
 
 #define WAKEUP_WAIT_MAX msecs_to_jiffies(500)
 // TODO: b/316078697 - Move these two values to the device tree.
@@ -94,7 +94,7 @@ static bool petc_if_gating_wheel_events(struct petc_if_drv_data *drv_data,
 
 static bool petc_if_is_mcu_screen_on(void)
 {
-	int ret = nanohub_query_display_state();
+	int ret = mcu_display_query_display_state();
 	pr_debug("[PETC_IF] read MCU display state = %d\n", ret);
 	return (ret == MCU_DISPLAY_ON || ret == MCU_DISPLAY_HIGH_BRIGHTNESS);
 }
