@@ -191,12 +191,32 @@ petc_if_peek_first_queued_event(struct petc_if_dev_data *dev_data)
 	return event;
 }
 
+static void petc_if_log_event(ktime_t timestamp, unsigned int type,
+			      unsigned int code, int value, bool is_queued_event,
+			      bool was_work_pending)
+{
+	if (type == EV_KEY && code == KEY_POWER) {
+		pr_info("[PETC_IF] %s power key event %s: "
+			"value=%d timestamp=%lld\n",
+			is_queued_event ? "queued" : "dispatched",
+			was_work_pending ? "(work was pending)" : "",
+			value, ktime_to_ms(timestamp));
+
+	} else {
+		pr_debug("[PETC_IF] %s event %s: "
+			"type=%d code=%d value=%d timestamp=%lld\n",
+			is_queued_event ? "queued" : "dispatched",
+			was_work_pending ? "(work was pending)" : "",
+			type, code, value, ktime_to_ms(timestamp));
+	}
+}
+
 static void petc_if_dispatch_queued_event(struct petc_if_dev_data *dev_data,
 					  struct petc_input_event *event)
 {
-	pr_debug(
-		"[PETC_IF] dispatched queued input event: type=%d code=%d value=%d\n",
-		event->type, event->code, event->value);
+	petc_if_log_event(event->timestamp, event->type, event->code, event->value,
+		/* is_queued_event */ false,
+		/* was_work_pending */ true);
 	input_set_timestamp(dev_data->clone_dev, event->timestamp);
 	input_event(dev_data->clone_dev, event->type, event->code,
 		    event->value);
@@ -312,25 +332,24 @@ static bool petc_if_handle_input(struct petc_if_dev_data *dev_data,
 		if (petc_if_is_ap_screen_on(dev_data->drv_data)) {
 			if (!petc_if_gating_wheel_events(dev_data->drv_data, timestamp) ||
 			    code != REL_WHEEL) {
-				pr_debug("[PETC_IF] forwarding event (AP screen on): "
-						 "type=%d code=%d value=%d\n",
-						 type, code, value);
-
+				petc_if_log_event(timestamp, type, code, value,
+					/* is_queued_event */ false,
+					/* was_work_pending */ false);
 				input_set_timestamp(dev_data->clone_dev, timestamp);
 				input_event(dev_data->clone_dev, type, code, value);
 			}
 		} else {
-			pr_debug("[PETC_IF] queued event (AP screen off): "
-					 "type=%d code=%d value=%d\n",
-					 type, code, value);
+			petc_if_log_event(timestamp, type, code, value,
+				/* is_queued_event */ true,
+				/* was_work_pending */ false);
 			petc_if_queue_event(dev_data, timestamp, type, code, value);
 			schedule_work(&dev_data->immediate_work);
 			pr_debug("[PETC_IF] immediate work scheduled\n");
 		}
 	} else {
-		pr_debug("[PETC_IF] queued event (pending work): "
-				 "type=%d code=%d value=%d\n",
-				 type, code, value);
+		petc_if_log_event(timestamp, type, code, value,
+			/* is_queued_event */ true,
+			/* was_work_pending */ true);
 		petc_if_queue_event(dev_data, timestamp, type, code, value);
 		if (!delayed_work_pending(&dev_data->delayed_work)) {
 			pr_debug("[PETC_IF] immediate work scheduled\n");
