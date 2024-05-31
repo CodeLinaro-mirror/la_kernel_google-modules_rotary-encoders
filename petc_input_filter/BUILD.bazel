@@ -2,26 +2,22 @@
 
 load(
     "//build/kernel/kleaf:kernel.bzl",
-    "kernel_module",
+    "ddk_module",
 )
 
-kernel_module(
+ddk_module(
     name = "petc_input_filter",
     srcs = glob([
         "**/*.c",
         "**/*.h",
-    ]) + [
-        "Kbuild",
-        "//private/google-modules/display/watch/mcu-offload/mcu_display:mcu_display_headers",
-    ],
-    outs = [
-        "petc_input_filter.ko",
-    ],
+    ]),
+    out = "petc_input_filter.ko",
     kernel_build = "//private/google-modules/soc/msm:msm_kernel_build",
     visibility = [
         "//private/devices/google:__subpackages__",
     ],
     deps = [
         "//private/google-modules/display/watch/mcu-offload/mcu_display",
+        "//private/msm-google:all_headers",
     ],
 )

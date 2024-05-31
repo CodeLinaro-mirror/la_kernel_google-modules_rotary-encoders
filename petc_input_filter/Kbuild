@@ -1,3 +1,0 @@
-obj-$(CONFIG_INPUT_PETC_INPUT_FILTER) += petc_input_filter.o
-
-petc-input-filter-y += petc_input_filter.o
