@@ -19,5 +19,6 @@ kernel_module(
     kernel_build = "//private/google-modules/soc/msm:msm_kernel_build",
     visibility = [
         "//private/devices/google:__subpackages__",
+        "//private/google-modules/soc/msm:__pkg__",
     ],
 )
